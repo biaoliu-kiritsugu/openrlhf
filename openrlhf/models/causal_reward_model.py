@@ -1,0 +1,256 @@
+import torch
+import torch.nn as nn
+from typing import Optional, Tuple
+from transformers import AutoConfig, AutoModel
+from .ring_attn_utils import gather_and_pad_tensor, unpad_and_slice_tensor
+
+
+def _get_causal_reward_model(base_pretrained_model, base_llm_model, 
+                           value_head_prefix="score", 
+                           packing_samples=False,
+                           num_objectives=4,
+                           latent_dim=32):
+    """
+    Create a causal reward model that predicts:
+    1. Weights W for different preference objectives
+    2. Low-dimensional latent features Z
+    3. Final reward based on W and Z
+    """
+    
+    class CausalRewardModel(base_pretrained_model):
+        supports_gradient_checkpointing = True
+        
+        def __init__(self, config: AutoConfig):
+            super().__init__(config)
+            setattr(self, self.base_model_prefix, base_llm_model(config))
+            
+            self.value_head_prefix = value_head_prefix
+            self.num_objectives = getattr(config, 'num_objectives', num_objectives)
+            self.latent_dim = getattr(config, 'latent_dim', latent_dim)
+            self.packing_samples = packing_samples
+            
+            # Weight prediction head: predicts μ and log(σ) for each objective
+            self.weight_head = nn.Linear(config.hidden_size, self.num_objectives, bias=False)
+            
+            # Latent feature prediction head: predicts μ and log(σ) for latent features
+            self.latent_head = nn.Linear(config.hidden_size, self.latent_dim * 2, bias=False)
+            
+            # Final reward prediction: combines weights and latent features
+            # Input: [weights (num_objectives) + latent_features (latent_dim)]
+            self.reward_combiner = nn.Sequential(
+                nn.Linear(self.num_objectives + self.latent_dim, config.hidden_size // 2),
+                nn.ReLU(),
+                nn.Linear(config.hidden_size // 2, 1, bias=False)
+            )
+            
+            # Alternative: Direct reward head (for comparison)
+            setattr(self, value_head_prefix, nn.Linear(config.hidden_size, 1, bias=False))
+            
+            # Normalization parameters
+            self.normalize_reward = getattr(config, 'normalize_reward', False)
+            self.register_buffer("mean", torch.zeros(1), persistent=False)
+            self.register_buffer("std", torch.ones(1), persistent=False)
+            
+            # Load mean/std from config if available
+            if hasattr(config, "mean"):
+                self.mean[0] = config.mean
+                self.std[0] = config.std
+                
+            # Initialize heads
+            self._init_heads()
+            
+        def _init_heads(self):
+            """Initialize the prediction heads"""
+            # Initialize weight head with small values
+            nn.init.normal_(self.weight_head.weight, mean=0.0, std=0.01)
+            
+            # Initialize latent head with small values
+            nn.init.normal_(self.latent_head.weight, mean=0.0, std=0.01)
+            
+            # Initialize reward combiner
+            for layer in self.reward_combiner:
+                if isinstance(layer, nn.Linear):
+                    nn.init.normal_(layer.weight, mean=0.0, std=0.02)
+                    if layer.bias is not None:
+                        nn.init.zeros_(layer.bias)
+        
+        def reparameterize(self, mu: torch.Tensor, log_sigma: torch.Tensor) -> torch.Tensor:
+            """
+            Reparameterization trick for variational inference
+            """
+            if self.training:
+                std = torch.exp(0.5 * log_sigma)
+                eps = torch.randn_like(std)
+                return mu + eps * std
+            else:
+                return mu
+        
+        def forward(self,
+                   input_ids: torch.LongTensor = None,
+                   attention_mask: Optional[torch.Tensor] = None,
+                   return_output=False,
+                   ring_attn_group=None,
+                   pad_sequence=False,
+                   packed_seq_lens=None) -> torch.Tensor:
+            
+            batch, seqlen = input_ids.size()
+            eos_indices = attention_mask.size(1) - 1 - attention_mask.long().fliplr().argmax(dim=1, keepdim=True)
+            forward_attention_mask = attention_mask
+            
+            if self.packing_samples:
+                input_ids, position_ids, _, ring_attn_pad_len, indices = unpad_and_slice_tensor(
+                    input_ids, attention_mask, ring_attn_group
+                )
+                forward_attention_mask = None
+            else:
+                position_ids = attention_mask.long().cumsum(-1) - 1
+                position_ids.masked_fill_(attention_mask == 0, 1)
+            
+            # Get base model outputs
+            outputs = getattr(self, self.base_model_prefix)(
+                input_ids, attention_mask=forward_attention_mask, position_ids=position_ids
+            )
+            last_hidden_states = outputs["last_hidden_state"]
+            
+            if self.packing_samples:
+                last_hidden_states = gather_and_pad_tensor(
+                    last_hidden_states, ring_attn_group, ring_attn_pad_len, indices, batch, seqlen
+                )
+            
+            # Get the final token representation for each sequence
+            final_hidden = last_hidden_states.gather(
+                dim=1, 
+                index=eos_indices.unsqueeze(-1).expand(-1, -1, last_hidden_states.size(-1))
+            ).squeeze(1)  # [batch_size, hidden_size]
+            
+            # Predict weight parameters (μ, log_σ) for each objective
+            weight_params = self.weight_head(final_hidden)  # [batch_size, num_objectives]
+            weight_params = torch.softmax(weight_params, dim=-1)
+            weight_distribution = torch.distributions.dirichlet.Dirichlet(alpha=weight_params)
+            weights = weight_distribution.sample()
+            
+            # Predict latent feature parameters (μ, log_σ)
+            latent_params = self.latent_head(final_hidden)  # [batch_size, latent_dim * 2]
+            latent_params = latent_params.view(batch, self.latent_dim, 2)
+            latent_mu, latent_log_sigma = latent_params[..., 0], latent_params[..., 1]
+            latent_features = self.reparameterize(latent_mu, latent_log_sigma)  # [batch_size, latent_dim]
+            
+            # Combine weights and latent features to predict final reward
+            combined_features = torch.cat([weights, latent_features], dim=-1)  # [batch_size, num_objectives + latent_dim]
+            causal_reward = self.reward_combiner(combined_features).squeeze(-1)  # [batch_size]
+            
+            if not self.training and self.normalize_reward:
+                causal_reward = (causal_reward - self.mean) / self.std
+            
+            result = {
+                'causal_reward': causal_reward,
+                'weight_params': weight_params,
+                'latent_params': latent_params,
+                'weights': weights,
+                'latent_features': latent_features
+            }
+            
+            if return_output:
+                result['outputs'] = outputs
+                
+            return result
+    
+    return CausalRewardModel
+
+
+def get_causal_llm_for_sequence_regression(
+    model_name_or_path: str,
+    model_type: str = "causal_reward",
+    *,
+    bf16=True,
+    load_in_4bit=False,
+    lora_rank=0,
+    lora_alpha=16,
+    target_modules=None,
+    lora_dropout=0,
+    normalize_reward=False,
+    use_flash_attention_2=False,
+    ds_config: dict = None,
+    init_value_head: bool = False,
+    value_head_prefix="score",
+    device_map=None,
+    packing_samples=False,
+    num_objectives=4,
+    latent_dim=32,
+    **kwargs,
+) -> nn.Module:
+    """
+    Create a causal reward model with weight and latent feature prediction
+    """
+    from transformers import AutoConfig, AutoModel
+    from transformers.integrations.deepspeed import HfDeepSpeedConfig
+    from peft import LoraConfig, get_peft_model
+    import torch
+    
+    config = AutoConfig.from_pretrained(model_name_or_path, trust_remote_code=True)
+    config.normalize_reward = normalize_reward
+    config.num_objectives = num_objectives
+    config.latent_dim = latent_dim
+    config._attn_implementation = "flash_attention_2" if use_flash_attention_2 else "eager"
+    
+    value_head_prefix = getattr(config, "value_head_prefix", value_head_prefix)
+    
+    base_class = AutoModel._model_mapping[type(config)]
+    base_pretrained_class = base_class.__base__
+    cls_class = _get_causal_reward_model(
+        base_pretrained_class, base_class, value_head_prefix, packing_samples, num_objectives, latent_dim
+    )
+    
+    # DeepSpeed configuration
+    if ds_config is not None and ds_config["zero_optimization"]["stage"] == 3:
+        dschf = HfDeepSpeedConfig(ds_config)
+    else:
+        dschf = None
+    
+    # 4-bit quantization
+    if load_in_4bit:
+        from transformers import BitsAndBytesConfig
+        assert bf16, "we only support bnb_4bit_compute_dtype = bf16"
+        nf4_config = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_use_double_quant=True,
+            bnb_4bit_compute_dtype=torch.bfloat16,
+        )
+    else:
+        nf4_config = None
+    
+    model = cls_class.from_pretrained(
+        model_name_or_path,
+        config=config,
+        torch_dtype=torch.bfloat16 if bf16 else torch.float16,
+        quantization_config=nf4_config,
+        device_map=device_map,
+        trust_remote_code=True,
+        **kwargs,
+    )
+    
+    # LoRA configuration
+    if lora_rank > 0:
+        lora_config = LoraConfig(
+            r=lora_rank,
+            lora_alpha=lora_alpha,
+            target_modules=target_modules,
+            lora_dropout=lora_dropout,
+            bias="none",
+            task_type="FEATURE_EXTRACTION",
+        )
+        model = get_peft_model(model, lora_config)
+        
+        if load_in_4bit:
+            from peft.tuners.lora import LoraLayer
+            for name, module in model.named_modules():
+                if isinstance(module, LoraLayer):
+                    module = module.to(torch.bfloat16 if bf16 else torch.float16)
+                if "norm" in name:
+                    module = module.to(torch.float32)
+                if any(x in name for x in ["lm_head", "embed_tokens", "wte", "wpe"]):
+                    if hasattr(module, "weight"):
+                        module = module.to(torch.bfloat16 if bf16 else torch.float16)
+    
+    return model
