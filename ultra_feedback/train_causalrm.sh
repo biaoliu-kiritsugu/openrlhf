@@ -30,6 +30,7 @@ deepspeed --module openrlhf.cli.train_elbo_rm \
   --loss_type sigmoid \
   --num_objectives 4 \
   --latent_dim 32 \
-  --dirichlet_weight 1.0 \
-  --normal_weight 0.5 \
+  --dirichlet_weight 1e-3 \
+  --normal_weight 1e-3 \
+#   --use_wandb true \
 #   --value_prefix_head score

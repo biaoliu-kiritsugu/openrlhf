@@ -83,7 +83,7 @@ class ELBOLoss(nn.Module):
             preference_loss = preference_loss_fn(chosen_reward, reject_reward, margin)
         else:
             preference_loss = preference_loss_fn(chosen_reward, reject_reward)
-        preference_loss = preference_loss.mean()
+        # preference_loss = preference_loss.mean()
         
         # 2. Variational inference terms for weights W: the distribution of weight is a Dirichlet distribution with prior alpha = 1/num_objectives
         weight_alpha = weight_params

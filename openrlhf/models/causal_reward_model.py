@@ -30,6 +30,7 @@ def _get_causal_reward_model(base_pretrained_model, base_llm_model,
             self.packing_samples = packing_samples
             
             # Weight prediction head: predicts μ and log(σ) for each objective
+            self.dirichlet_scale_param = 1000
             self.weight_head = nn.Linear(config.hidden_size, self.num_objectives, bias=False)
             
             # Latent feature prediction head: predicts μ and log(σ) for latent features
@@ -128,8 +129,9 @@ def _get_causal_reward_model(base_pretrained_model, base_llm_model,
             
             # Predict weight parameters (μ, log_σ) for each objective
             weight_params = self.weight_head(final_hidden)  # [batch_size, num_objectives]
-            weight_params = torch.softmax(weight_params, dim=-1)
-            weight_distribution = torch.distributions.dirichlet.Dirichlet(weight_params)
+            # weight_params = torch.relu(weight_params)
+            weight_params = torch.softmax(weight_params, dim=-1) 
+            weight_distribution = torch.distributions.dirichlet.Dirichlet(weight_params * self.dirichlet_scale_param)
             weights = weight_distribution.sample()
             weights = weights.squeeze(1)
             
