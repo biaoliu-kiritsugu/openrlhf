@@ -9,15 +9,15 @@ deepspeed --module openrlhf.cli.train_elbo_rm \
   --save_path ./$save_path/qwen_rm_causal_test \
   --save_steps -1 \
   --logging_steps 1 \
-  --eval_steps -1 \
-  --train_batch_size 256 \
-  --micro_train_batch_size 32 \
+  --eval_steps 10 \
+  --train_batch_size 1024 \
+  --micro_train_batch_size 256 \
   --pretrain $base_model \
   --bf16 \
   --max_epochs 3 \
   --max_len 4096 \
   --zero_stage 0 \
-  --learning_rate 9e-6 \
+  --learning_rate 1e-4 \
   --dataset HuggingFaceH4/ultrafeedback_binarized \
   --apply_chat_template \
   --chosen_key chosen \

@@ -111,23 +111,27 @@ def _get_causal_reward_model(base_pretrained_model, base_llm_model,
                 input_ids, attention_mask=forward_attention_mask, position_ids=position_ids
             )
             last_hidden_states = outputs["last_hidden_state"]
-            
+            # print(last_hidden_states.shape)
             if self.packing_samples:
                 last_hidden_states = gather_and_pad_tensor(
                     last_hidden_states, ring_attn_group, ring_attn_pad_len, indices, batch, seqlen
                 )
             
             # Get the final token representation for each sequence
+            # print(last_hidden_states.shape)
+            # print(eos_indices.shape)
+            # print(eos_indices.unsqueeze(-1).expand(-1, -1, last_hidden_states.size(-1)).shape)
             final_hidden = last_hidden_states.gather(
                 dim=1, 
-                index=eos_indices.unsqueeze(-1).expand(-1, -1, last_hidden_states.size(-1))
+                index=eos_indices.unsqueeze(-1).unsqueeze(-1).expand(-1, -1, 1, last_hidden_states.size(-1))
             ).squeeze(1)  # [batch_size, hidden_size]
             
             # Predict weight parameters (μ, log_σ) for each objective
             weight_params = self.weight_head(final_hidden)  # [batch_size, num_objectives]
             weight_params = torch.softmax(weight_params, dim=-1)
-            weight_distribution = torch.distributions.dirichlet.Dirichlet(alpha=weight_params)
+            weight_distribution = torch.distributions.dirichlet.Dirichlet(weight_params)
             weights = weight_distribution.sample()
+            weights = weights.squeeze(1)
             
             # Predict latent feature parameters (μ, log_σ)
             latent_params = self.latent_head(final_hidden)  # [batch_size, latent_dim * 2]
@@ -135,6 +139,8 @@ def _get_causal_reward_model(base_pretrained_model, base_llm_model,
             latent_mu, latent_log_sigma = latent_params[..., 0], latent_params[..., 1]
             latent_features = self.reparameterize(latent_mu, latent_log_sigma)  # [batch_size, latent_dim]
             
+            # print(weights.shape)
+            # print(latent_features.shape)
             # Combine weights and latent features to predict final reward
             combined_features = torch.cat([weights, latent_features], dim=-1)  # [batch_size, num_objectives + latent_dim]
             causal_reward = self.reward_combiner(combined_features).squeeze(-1)  # [batch_size]

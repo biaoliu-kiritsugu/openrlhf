@@ -17,8 +17,10 @@ def dirichlet_kl_divergence(alpha: torch.Tensor, beta: torch.Tensor) -> torch.Te
 
     Returns:
         KL divergence between two Dirichlet distributions [batch_size]
+        torch.log(torch.gamma()) -> torch.lgamma()
     """
-    return torch.log(torch.gamma(torch.sum(alpha, dim=-1, keepdim=True)) / torch.gamma(torch.sum(beta, dim=-1, keepdim=True))) + torch.sum(torch.log(torch.gamma(beta) / torch.gamma(alpha)), dim=-1) + torch.sum((alpha - beta) * (torch.digamma(alpha) - torch.digamma(torch.sum(alpha, dim=-1, keepdim=True))), dim=-1)
+    # return torch.log(torch.gamma(torch.sum(alpha, dim=-1, keepdim=True)) / torch.gamma(torch.sum(beta, dim=-1, keepdim=True))) + torch.sum(torch.log(torch.gamma(beta) / torch.gamma(alpha)), dim=-1) + torch.sum((alpha - beta) * (torch.digamma(alpha) - torch.digamma(torch.sum(alpha, dim=-1, keepdim=True))), dim=-1)
+    return torch.lgamma(torch.sum(alpha, dim=-1, keepdim=True)) - torch.lgamma(torch.sum(beta, dim=-1, keepdim=True)) + torch.sum(torch.lgamma(beta) - torch.lgamma(alpha), dim=-1) + torch.sum((alpha - beta) * (torch.digamma(alpha) - torch.digamma(torch.sum(alpha, dim=-1, keepdim=True))), dim=-1)
 
 def normal_kl_divergence(mu: torch.Tensor, log_sigma: torch.Tensor) -> torch.Tensor:
     """
@@ -85,7 +87,7 @@ class ELBOLoss(nn.Module):
         
         # 2. Variational inference terms for weights W: the distribution of weight is a Dirichlet distribution with prior alpha = 1/num_objectives
         weight_alpha = weight_params
-        prior_alpha = torch.ones(weight_alpha.size(1)) / weight_alpha.size(1)
+        prior_alpha = torch.ones(weight_alpha.size(1)).to(weight_alpha.device) / weight_alpha.size(1)
         weight_kl = dirichlet_kl_divergence(weight_alpha, prior_alpha)
         weight_kl = weight_kl.mean()
         
