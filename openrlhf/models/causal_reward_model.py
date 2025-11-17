@@ -32,14 +32,19 @@ def _get_causal_reward_model(base_pretrained_model, base_llm_model,
             # Weight prediction head: predicts μ and log(σ) for each objective
             self.dirichlet_scale_param = 1000
             self.weight_head = nn.Linear(config.hidden_size, self.num_objectives, bias=False)
-            
+            self.weight_head_transform = nn.Sequential(
+                nn.Linear(self.num_objectives, self.latent_dim),
+                nn.ReLU(),
+                nn.Linear(self.latent_dim, self.latent_dim),
+            )
+
             # Latent feature prediction head: predicts μ and log(σ) for latent features
             self.latent_head = nn.Linear(config.hidden_size, self.latent_dim * 2, bias=False)
             
             # Final reward prediction: combines weights and latent features
             # Input: [weights (num_objectives) + latent_features (latent_dim)]
             self.reward_combiner = nn.Sequential(
-                nn.Linear(self.num_objectives + self.latent_dim, config.hidden_size // 2),
+                nn.Linear(self.latent_dim + self.latent_dim, config.hidden_size // 2),
                 nn.ReLU(),
                 nn.Linear(config.hidden_size // 2, 1, bias=False)
             )
@@ -144,7 +149,7 @@ def _get_causal_reward_model(base_pretrained_model, base_llm_model,
             # print(weights.shape)
             # print(latent_features.shape)
             # Combine weights and latent features to predict final reward
-            combined_features = torch.cat([weights, latent_features], dim=-1)  # [batch_size, num_objectives + latent_dim]
+            combined_features = torch.cat([self.weight_head_transform(weights), latent_features], dim=-1)  # [batch_size, num_objectives + latent_dim]
             causal_reward = self.reward_combiner(combined_features).squeeze(-1)  # [batch_size]
             
             if not self.training and self.normalize_reward:
