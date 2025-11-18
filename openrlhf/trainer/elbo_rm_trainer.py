@@ -50,6 +50,8 @@ class ELBORewardModelTrainer(ABC):
         loss_type="sigmoid",
         dirichlet_weight=1.0,
         normal_weight=0.5,
+        weight_supervision_weight=1.0,
+        weight_supervision_type="kl",
         disable_ds_ckpt=False,
         save_hf_ckpt=False,
     ) -> None:
@@ -71,7 +73,9 @@ class ELBORewardModelTrainer(ABC):
         self.loss_fn = ELBOLoss(
             dirichlet_weight=dirichlet_weight,
             normal_weight=normal_weight,
-            margin_loss=self.strategy.args.margin_loss
+            margin_loss=self.strategy.args.margin_loss,
+            weight_supervision_weight=weight_supervision_weight,
+            weight_supervision_type=weight_supervision_type
         )
         self.strategy.print("ELBO Loss with Variational Inference")
         
@@ -147,11 +151,22 @@ class ELBORewardModelTrainer(ABC):
             
             self.model.train()
             for data in self.train_dataloader:
-                chosen_ids, c_mask, reject_ids, r_mask, margin = data
+                chosen_ids, c_mask, reject_ids, r_mask, margin, weights = data
                 chosen_ids = chosen_ids.squeeze(1).to(torch.cuda.current_device())
                 c_mask = c_mask.squeeze(1).to(torch.cuda.current_device())
                 reject_ids = reject_ids.squeeze(1).to(torch.cuda.current_device())
                 r_mask = r_mask.squeeze(1).to(torch.cuda.current_device())
+                
+                # Handle weights - convert to tensor if needed
+                if weights is not None and len(weights) > 0 and weights[0] is not None:
+                    if isinstance(weights[0], list):
+                        weights = torch.tensor(weights, dtype=torch.float32).to(torch.cuda.current_device())
+                    elif isinstance(weights, list):
+                        weights = torch.tensor(weights, dtype=torch.float32).to(torch.cuda.current_device())
+                    else:
+                        weights = weights.to(torch.cuda.current_device()) if hasattr(weights, 'to') else None
+                else:
+                    weights = None
                 
                 # Forward pass with causal components
                 chosen_results, reject_results, aux_loss = self.concatenated_forward(
@@ -164,7 +179,7 @@ class ELBORewardModelTrainer(ABC):
                     margin = None
                 
                 # Compute loss based on loss type
-                loss, loss_dict = self.compute_elbo_loss(chosen_results, reject_results, margin)
+                loss, loss_dict = self.compute_elbo_loss(chosen_results, reject_results, margin, weights)
                 
                 # Add auxiliary loss (for Mixtral)
                 if not self.aux_loss:
@@ -188,6 +203,7 @@ class ELBORewardModelTrainer(ABC):
                     "weight_kl": loss_dict['weight_kl'],
                     "z_kl_chosen": loss_dict['z_kl_chosen'],
                     "z_kl_reject": loss_dict['z_kl_reject'],
+                    "weight_supervision_loss": loss_dict['weight_supervision_loss'],
                     "acc": acc,
                     "chosen_reward": chosen_reward.mean().item(),
                     "reject_reward": reject_reward.mean().item(),
@@ -222,7 +238,8 @@ class ELBORewardModelTrainer(ABC):
     
     def compute_elbo_loss(self, chosen_results: Dict[str, torch.Tensor], 
                          reject_results: Dict[str, torch.Tensor], 
-                         margin: torch.Tensor = None):
+                         margin: torch.Tensor = None,
+                         target_weights: torch.Tensor = None):
         """Compute ELBO loss with all variational inference terms"""
         chosen_reward = chosen_results['causal_reward']
         reject_reward = reject_results['causal_reward']
@@ -238,7 +255,8 @@ class ELBORewardModelTrainer(ABC):
             z_params_chosen=chosen_results['latent_params'],
             z_params_reject=reject_results['latent_params'],
             margin=margin,
-            loss_type=self.loss_type
+            loss_type=self.loss_type,
+            target_weights=target_weights
         )
     
     def concatenated_forward(self, model, chosen_ids, c_mask, reject_ids, r_mask):
@@ -340,11 +358,22 @@ class ELBORewardModelTrainer(ABC):
             loss_sum = 0
             
             for data in eval_dataloader:
-                chosen_ids, c_mask, reject_ids, r_mask, margin = data
+                chosen_ids, c_mask, reject_ids, r_mask, margin, weights = data
                 chosen_ids = chosen_ids.squeeze(1).to(torch.cuda.current_device())
                 c_mask = c_mask.squeeze(1).to(torch.cuda.current_device())
                 reject_ids = reject_ids.squeeze(1).to(torch.cuda.current_device())
                 r_mask = r_mask.squeeze(1).to(torch.cuda.current_device())
+                
+                # Handle weights - convert to tensor if needed
+                if weights is not None and len(weights) > 0 and weights[0] is not None:
+                    if isinstance(weights[0], list):
+                        weights = torch.tensor(weights, dtype=torch.float32).to(torch.cuda.current_device())
+                    elif isinstance(weights, list):
+                        weights = torch.tensor(weights, dtype=torch.float32).to(torch.cuda.current_device())
+                    else:
+                        weights = weights.to(torch.cuda.current_device()) if hasattr(weights, 'to') else None
+                else:
+                    weights = None
                 
                 chosen_results, reject_results, _ = self.concatenated_forward(
                     self.model, chosen_ids, c_mask, reject_ids, r_mask
@@ -355,7 +384,7 @@ class ELBORewardModelTrainer(ABC):
                 else:
                     margin = None
                     
-                loss, _ = self.compute_elbo_loss(chosen_results, reject_results, margin)
+                loss, _ = self.compute_elbo_loss(chosen_results, reject_results, margin, weights)
                 
                 chosen_causal_reward = chosen_results['causal_reward']
                 reject_causal_reward = reject_results['causal_reward']

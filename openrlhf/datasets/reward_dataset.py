@@ -14,6 +14,7 @@ def preprocess_data(
     rejected_key="rejected",
     apply_chat_template=None,
     is_dpo=False,
+    weights_key="weights",
 ) -> str:
     if apply_chat_template:
         if prompt_key:
@@ -41,8 +42,11 @@ def preprocess_data(
 
     # margin loss
     margin = data["margin"] if exist_and_not_none(data, "margin") else 0
+    
+    # weights for supervision
+    weights = data[weights_key] if exist_and_not_none(data, weights_key) else None
 
-    return prompt, chosen, rejected, margin
+    return prompt, chosen, rejected, margin, weights
 
 
 class RewardDataset(Dataset):
@@ -76,6 +80,7 @@ class RewardDataset(Dataset):
         self.prompt_key = getattr(self.strategy.args, "prompt_key", None)
         self.chosen_key = getattr(self.strategy.args, "chosen_key", None)
         self.rejected_key = getattr(self.strategy.args, "rejected_key", None)
+        self.weights_key = getattr(self.strategy.args, "weights_key", "weights")
         self.apply_chat_template = getattr(self.strategy.args, "apply_chat_template", False)
 
         if self.apply_chat_template:
@@ -97,9 +102,10 @@ class RewardDataset(Dataset):
         self.chosens = processed_dataset["chosen"]
         self.rejects = processed_dataset["reject"]
         self.extras = processed_dataset["extra"]
+        self.weights = processed_dataset["weights"]
 
     def process_data(self, data):
-        prompt, chosen, reject, margin = preprocess_data(
+        prompt, chosen, reject, margin, weights = preprocess_data(
             data,
             self.input_template,
             self.prompt_key,
@@ -107,6 +113,7 @@ class RewardDataset(Dataset):
             self.rejected_key,
             self.apply_chat_template,
             self.is_dpo,
+            self.weights_key,
         )
 
         if self.is_dpo:
@@ -129,6 +136,7 @@ class RewardDataset(Dataset):
             "chosen": chosen,
             "reject": reject,
             "extra": prompt_ids_len if self.is_dpo else margin,
+            "weights": weights,
         }
 
     def __len__(self):
@@ -136,7 +144,7 @@ class RewardDataset(Dataset):
         return length
 
     def __getitem__(self, idx):
-        prompt, chosen, reject, extra = self.prompts[idx], self.chosens[idx], self.rejects[idx], self.extras[idx]
+        prompt, chosen, reject, extra, weights = self.prompts[idx], self.chosens[idx], self.rejects[idx], self.extras[idx], self.weights[idx]
 
         chosen = (prompt + chosen).rstrip("\n")
         if not chosen.endswith(self.tokenizer.eos_token):
@@ -174,6 +182,7 @@ class RewardDataset(Dataset):
             reject_token["input_ids"],
             reject_token["attention_mask"],
             extra,
+            weights,
         )
 
     def collate_fn(self, item_list):
@@ -182,12 +191,14 @@ class RewardDataset(Dataset):
         reject_ids = []
         rejects_masks = []
         extras = []
-        for chosen_id, chosen_mask, reject_id, rejects_mask, extra in item_list:
+        weights_list = []
+        for chosen_id, chosen_mask, reject_id, rejects_mask, extra, weights in item_list:
             chosen_ids.append(chosen_id)
             chosen_masks.append(chosen_mask)
             reject_ids.append(reject_id)
             rejects_masks.append(rejects_mask)
             extras.append(extra)
+            weights_list.append(weights)
 
         if self.is_dpo:
             padding_side = "right"
@@ -197,4 +208,4 @@ class RewardDataset(Dataset):
         chosen_masks = zero_pad_sequences(chosen_masks, side=padding_side)
         reject_ids = zero_pad_sequences(reject_ids, side=padding_side, value=self.tokenizer.pad_token_id)
         rejects_masks = zero_pad_sequences(rejects_masks, side=padding_side)
-        return chosen_ids, chosen_masks, reject_ids, rejects_masks, extras
+        return chosen_ids, chosen_masks, reject_ids, rejects_masks, extras, weights_list

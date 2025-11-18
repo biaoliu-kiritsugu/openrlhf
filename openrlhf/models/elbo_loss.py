@@ -1,4 +1,5 @@
 import torch
+from torch.cuda import temperature
 import torch.nn as nn
 import torch.nn.functional as F
 from typing import Tuple, Optional
@@ -37,16 +38,21 @@ class ELBOLoss(nn.Module):
     - Pairwise preference loss: log σ(r(x_i, y_i; W_i, Z_{i,y}) - r(x_i, y_i'; W_i, Z_{i,y'}))
     - Variational inference terms for latent variables
     - Regularization terms for μ and σ parameters
+    - Weight supervision loss: supervise the predicted weights with ground truth weights
     """
     
     def __init__(self, 
                  dirichlet_weight: float = 1.0,
                  normal_weight: float = 0.5,
-                 margin_loss: bool = False):
+                 margin_loss: bool = False,
+                 weight_supervision_weight: float = 1.0,
+                 weight_supervision_type: str = "kl"):
         super().__init__()
         self.dirichlet_weight = dirichlet_weight
         self.normal_weight = normal_weight
         self.margin_loss = margin_loss
+        self.weight_supervision_weight = weight_supervision_weight
+        self.weight_supervision_type = weight_supervision_type  # "kl" or "softmax"
         
     def forward(self, 
                 chosen_reward: torch.Tensor,
@@ -55,18 +61,20 @@ class ELBOLoss(nn.Module):
                 z_params_chosen: torch.Tensor,  # [batch_size, latent_dim, 2] (mu, log_sigma)
                 z_params_reject: torch.Tensor,  # [batch_size, latent_dim, 2] (mu, log_sigma)
                 loss_type: str = "sigmoid",
-                margin: Optional[torch.Tensor] = None) -> Tuple[torch.Tensor, dict]:
+                margin: Optional[torch.Tensor] = None,
+                target_weights: Optional[torch.Tensor] = None) -> Tuple[torch.Tensor, dict]:
         """
         Forward pass for ELBO loss
         
         Args:
             chosen_reward: Reward for chosen response [batch_size]
             reject_reward: Reward for rejected response [batch_size]
-            weight_params: Parameters for weight distribution [batch_size, num_objectives, 2]
+            weight_params: Parameters for weight distribution [batch_size, num_objectives]
             z_params_chosen: Parameters for Z distribution (chosen) [batch_size, latent_dim, 2]
             z_params_reject: Parameters for Z distribution (reject) [batch_size, latent_dim, 2]
             loss_type: Type of pairwise loss function
             margin: Optional margin for preference loss
+            target_weights: Optional ground truth weights for supervision [batch_size, num_objectives]
             
         Returns:
             loss: Total ELBO loss
@@ -105,12 +113,48 @@ class ELBOLoss(nn.Module):
         z_kl_reject = normal_kl_divergence(z_mu_reject, z_log_sigma_reject)
         z_kl_reject = z_kl_reject.mean()
 
-
+        # 4. Weight supervision loss
+        weight_supervision_loss = torch.tensor(0.0, device=chosen_reward.device)
+        if target_weights is not None:
+            # Convert target_weights to tensor if it's a list
+            if isinstance(target_weights, list):
+                target_weights = torch.tensor(target_weights, device=chosen_reward.device, dtype=torch.float32)
+            
+            # Ensure target_weights has the right shape [batch_size, num_objectives]
+            if target_weights.dim() == 1:
+                target_weights = target_weights.unsqueeze(0).expand(batch_size, -1)
+            
+            # Normalize target weights to sum to 1 (make it a proper probability distribution)
+            temperature = 0.3
+            target_weights = F.softmax(target_weights / temperature, dim=-1)
+            # print(target_weights.size())
+            # print(weight_alpha.size())
+            if self.weight_supervision_type == "kl":
+                # KL divergence between predicted and target weight distributions
+                # Both weight_alpha and target_weights should be probability distributions
+                # predicted_weights = F.softmax(weight_alpha, dim=-1)
+                # Add small epsilon to avoid log(0)
+                eps = 1e-8
+                weight_supervision_loss = F.kl_div(
+                    torch.log(weight_alpha.squeeze(1) + eps), 
+                    target_weights, 
+                    reduction='batchmean'
+                )
+            elif self.weight_supervision_type == "softmax":
+                # Cross-entropy loss between predicted and target weights
+                weight_supervision_loss = F.cross_entropy(
+                    weight_alpha.squeeze(1), 
+                    target_weights
+                )
+            else:
+                raise ValueError(f"Unsupported weight supervision type: {self.weight_supervision_type}")
         
+            # weight_supervision_loss = weight_supervision_loss.mean()
         # Total ELBO loss
         total_loss = (preference_loss + 
                      self.dirichlet_weight * weight_kl + 
-                     self.normal_weight * (z_kl_chosen + z_kl_reject)
+                     self.normal_weight * (z_kl_chosen + z_kl_reject) +
+                     self.weight_supervision_weight * weight_supervision_loss
                      )
         
         loss_dict = {
@@ -118,6 +162,7 @@ class ELBOLoss(nn.Module):
             'weight_kl': weight_kl.item(),
             'z_kl_chosen': z_kl_chosen.item(),
             'z_kl_reject': z_kl_reject.item(),
+            'weight_supervision_loss': weight_supervision_loss.item(),
             'total_loss': total_loss.item()
         }
         

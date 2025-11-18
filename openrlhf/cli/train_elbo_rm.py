@@ -144,6 +144,8 @@ def train(args):
         loss_type=args.loss_type,
         dirichlet_weight=args.dirichlet_weight,
         normal_weight=args.normal_weight,
+        weight_supervision_weight=args.weight_supervision_weight,
+        weight_supervision_type=args.weight_supervision_type,
         disable_ds_ckpt=args.disable_ds_ckpt,
         save_hf_ckpt=args.save_hf_ckpt,
     )
@@ -250,6 +252,13 @@ if __name__ == "__main__":
     parser.add_argument("--normal_weight", type=float, default=0.5, 
                        help="Weight for normal distribution in ELBO loss")
     
+    # Weight supervision parameters
+    parser.add_argument("--weight_supervision_weight", type=float, default=1.0,
+                       help="Weight for weight supervision loss")
+    parser.add_argument("--weight_supervision_type", type=str, default="kl", 
+                       choices=["kl", "softmax"],
+                       help="Type of weight supervision loss: kl or softmax")
+    
     # packing samples using Flash Attention2
     parser.add_argument("--packing_samples", action="store_true", default=False)
     
@@ -263,6 +272,8 @@ if __name__ == "__main__":
     parser.add_argument("--prompt_key", type=str, default=None)
     parser.add_argument("--chosen_key", type=str, default="chosen")
     parser.add_argument("--rejected_key", type=str, default="rejected")
+    parser.add_argument("--weights_key", type=str, default="weights", 
+                       help="Key for weight supervision vectors in dataset")
     parser.add_argument("--input_template", type=str, default=None)
     parser.add_argument(
         "--apply_chat_template", action="store_true", default=False, help="Use HF tokenizer chat template"

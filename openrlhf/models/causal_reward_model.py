@@ -133,7 +133,7 @@ def _get_causal_reward_model(base_pretrained_model, base_llm_model,
             ).squeeze(1)  # [batch_size, hidden_size]
             
             # Predict weight parameters (μ, log_σ) for each objective
-            weight_params = self.weight_head(final_hidden)  # [batch_size, num_objectives]
+            weight_params = self.weight_head(final_hidden.detach())  # [batch_size, num_objectives]
             # weight_params = torch.relu(weight_params)
             weight_params = torch.softmax(weight_params, dim=-1) 
             weight_distribution = torch.distributions.dirichlet.Dirichlet(weight_params * self.dirichlet_scale_param)
