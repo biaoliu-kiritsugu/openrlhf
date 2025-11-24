@@ -58,7 +58,9 @@ def test_elbo_reward_model(model_path, question=None, answer=None):
     # Combine question and answer
     test_text = f"{question} {answer}"
     test_text = tokenizer.apply_chat_template([{"role": "user", "content": question}, {"role": "assistant", "content": answer}], tokenize=False)
-    
+    print(test_text)
+    import sys
+    sys.exit()
     print(f"\nTesting with QA pair:")
     print(f"  Question: {question}")
     print(f"  Answer: {answer}")

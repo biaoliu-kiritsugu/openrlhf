@@ -330,8 +330,10 @@ save_paths=("checkpoint-Qwen3")
 latent_dims=(128)
 dirichlet_weights=(1e-4)
 normal_weights=(1e-4)
-weight_supervision_weights=(1e-8 1e-9 1e-10 1e-11 1e-12)
-weight_supervision_types=("rank" "inner_product")
+weight_supervision_weights=(1e-7)
+weight_supervision_types=("mae")
+# weight_supervision_weights=(1e-8 1e-9 1e-10 1e-11 1e-12)
+# weight_supervision_types=("rank" "inner_product")
 
 # 遍历所有参数组合
 for i in "${!base_models[@]}"; do
