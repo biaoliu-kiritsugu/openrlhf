@@ -256,7 +256,7 @@ if __name__ == "__main__":
     parser.add_argument("--weight_supervision_weight", type=float, default=1.0,
                        help="Weight for weight supervision loss")
     parser.add_argument("--weight_supervision_type", type=str, default="kl", 
-                       choices=["kl", "softmax"],
+                       choices=["kl", "softmax", "mae", "rank", "inner_product"],
                        help="Type of weight supervision loss: kl or softmax")
     
     # packing samples using Flash Attention2

@@ -75,11 +75,11 @@ class RewardModelTrainer(ABC):
         self._wandb = None
         self._tensorboard = None
         if self.strategy.args.use_wandb and self.strategy.is_rank_0():
-            import wandb
+            import swanlab as wandb
 
             self._wandb = wandb
-            if not wandb.api.api_key:
-                wandb.login(key=strategy.args.use_wandb)
+            # if not wandb.api.api_key:
+            #     wandb.login(key=strategy.args.use_wandb)
             wandb.init(
                 entity=strategy.args.wandb_org,
                 project=strategy.args.wandb_project,
@@ -89,10 +89,10 @@ class RewardModelTrainer(ABC):
                 reinit=True,
             )
 
-            wandb.define_metric("train/global_step")
-            wandb.define_metric("train/*", step_metric="train/global_step", step_sync=True)
-            wandb.define_metric("eval/global_step")
-            wandb.define_metric("eval/*", step_metric="eval/global_step", step_sync=True)
+            # wandb.define_metric("train/global_step")
+            # wandb.define_metric("train/*", step_metric="train/global_step", step_sync=True)
+            # wandb.define_metric("eval/global_step")
+            # wandb.define_metric("eval/*", step_metric="eval/global_step", step_sync=True)
 
         # Initialize TensorBoard writer if wandb is not available
         if self.strategy.args.use_tensorboard and self._wandb is None and self.strategy.is_rank_0():
@@ -133,7 +133,7 @@ class RewardModelTrainer(ABC):
 
             self.model.train()
             for data in self.train_dataloader:
-                chosen_ids, c_mask, reject_ids, r_mask, margin = data
+                chosen_ids, c_mask, reject_ids, r_mask, margin, _ = data
                 chosen_ids = chosen_ids.squeeze(1).to(torch.cuda.current_device())
                 c_mask = c_mask.squeeze(1).to(torch.cuda.current_device())
                 reject_ids = reject_ids.squeeze(1).to(torch.cuda.current_device())
@@ -243,7 +243,7 @@ class RewardModelTrainer(ABC):
             rewards = []
             loss_sum = 0
             for data in eval_dataloader:
-                chosen_ids, c_mask, reject_ids, r_mask, margin = data
+                chosen_ids, c_mask, reject_ids, r_mask, margin, _ = data
                 chosen_ids = chosen_ids.squeeze(1).to(torch.cuda.current_device())
                 c_mask = c_mask.squeeze(1).to(torch.cuda.current_device())
                 reject_ids = reject_ids.squeeze(1).to(torch.cuda.current_device())

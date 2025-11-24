@@ -125,8 +125,9 @@ class ELBOLoss(nn.Module):
                 target_weights = target_weights.unsqueeze(0).expand(batch_size, -1)
             
             # Normalize target weights to sum to 1 (make it a proper probability distribution)
-            temperature = 0.3
+            temperature = 1
             target_weights = F.softmax(target_weights / temperature, dim=-1)
+            # print("weight_alpha.shape:", weight_alpha.shape)
             # print(target_weights.size())
             # print(weight_alpha.size())
             if self.weight_supervision_type == "kl":
@@ -136,16 +137,30 @@ class ELBOLoss(nn.Module):
                 # Add small epsilon to avoid log(0)
                 eps = 1e-8
                 weight_supervision_loss = F.kl_div(
-                    torch.log(weight_alpha.squeeze(1) + eps), 
+                    torch.log(weight_alpha + eps), 
                     target_weights, 
                     reduction='batchmean'
                 )
             elif self.weight_supervision_type == "softmax":
                 # Cross-entropy loss between predicted and target weights
                 weight_supervision_loss = F.cross_entropy(
-                    weight_alpha.squeeze(1), 
+                    weight_alpha, 
                     target_weights
                 )
+            elif self.weight_supervision_type == "mae":
+                weight_supervision_loss = F.l1_loss(weight_alpha, target_weights)
+            elif self.weight_supervision_type == "rank":
+                # 1. 准备数据，确保形状为 (Batch, N)
+                pred = weight_alpha  
+                target = target_weights
+
+                pred_diff = pred.unsqueeze(2) - pred.unsqueeze(1)
+                target_diff = target.unsqueeze(2) - target.unsqueeze(1)
+                mask = target_diff > 0
+                loss_matrix = F.relu(-pred_diff + 0.0) 
+                weight_supervision_loss = loss_matrix[mask].mean()
+            elif self.weight_supervision_type == "inner_product":
+                weight_supervision_loss = -torch.sum(weight_alpha * target_weights, dim=-1).mean()
             else:
                 raise ValueError(f"Unsupported weight supervision type: {self.weight_supervision_type}")
         
