@@ -327,13 +327,13 @@ base_models=("Qwen/Qwen3-4B-Instruct-2507")
 save_paths=("checkpoint-Qwen3")
 
 # Hyperparameters (支持多个值)
-latent_dims=(128)
+latent_dims=(2048)
 dirichlet_weights=(1e-4)
 normal_weights=(1e-4)
-weight_supervision_weights=(1e-7)
-weight_supervision_types=("mae")
-# weight_supervision_weights=(1e-8 1e-9 1e-10 1e-11 1e-12)
-# weight_supervision_types=("rank" "inner_product")
+# weight_supervision_weights=(0)
+# weight_supervision_types=("kl")
+weight_supervision_weights=(1e-5 1e-7)
+weight_supervision_types=("mae" "rank" "kl")
 
 # 遍历所有参数组合
 for i in "${!base_models[@]}"; do
@@ -386,7 +386,6 @@ for i in "${!base_models[@]}"; do
                             --zero_stage 0 \
                             --learning_rate 1e-4 \
                             --dataset /data/liubiao/llm/OpenRLHF/ultra_feedback/datasets/ultrafeedback_with_weights/train_prefs \
-                            --eval_dataset /data/liubiao/llm/OpenRLHF/ultra_feedback/datasets/ultrafeedback_with_weights/test_prefs \
                             --apply_chat_template \
                             --chosen_key chosen \
                             --rejected_key rejected \
@@ -412,3 +411,7 @@ for i in "${!base_models[@]}"; do
         done
     done
 done
+
+                            # --dataset HuggingFaceH4/ultrafeedback_binarized \
+                            # --dataset_split train_prefs \
+                            # --eval_split test_prefs \

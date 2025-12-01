@@ -115,7 +115,7 @@ class ELBOLoss(nn.Module):
 
         # 4. Weight supervision loss
         weight_supervision_loss = torch.tensor(0.0, device=chosen_reward.device)
-        if target_weights is not None:
+        if self.weight_supervision_weight > 0:
             # Convert target_weights to tensor if it's a list
             if isinstance(target_weights, list):
                 target_weights = torch.tensor(target_weights, device=chosen_reward.device, dtype=torch.float32)

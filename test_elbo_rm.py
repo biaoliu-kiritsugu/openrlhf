@@ -7,16 +7,31 @@ Loads a trained ELBO causal reward model and tests it with a random QA example.
 import torch
 import argparse
 from transformers import AutoConfig
+from typing import Tuple, Any
 
 from openrlhf.models.causal_reward_model import get_causal_llm_for_sequence_regression
 from openrlhf.utils import get_tokenizer
 
 
-def test_elbo_reward_model(model_path, question=None, answer=None):
-    """Test an ELBO reward model with a QA example."""
+def load_elbo_reward_model(
+    model_path: str,
+    device_map: str = "auto",
+    packing_samples: bool = True,
+) -> Tuple[torch.nn.Module, Any]:
+    """
+    Load an ELBO reward model and tokenizer from a checkpoint.
     
-    print(f"Loading ELBO reward model from: {model_path}")
+    This function automatically reads model parameters (num_objectives, latent_dim, value_head_prefix)
+    from the model config, making it easy to load trained ELBO reward models.
     
+    Args:
+        model_path: Path to the trained ELBO reward model checkpoint
+        device_map: Device mapping strategy (default: "auto")
+        packing_samples: Whether to use packing samples (default: True)
+    
+    Returns:
+        Tuple of (reward_model, tokenizer)
+    """
     # Load config to get model parameters
     config = AutoConfig.from_pretrained(model_path, trust_remote_code=True)
     
@@ -24,11 +39,6 @@ def test_elbo_reward_model(model_path, question=None, answer=None):
     num_objectives = getattr(config, 'num_objectives', 4)
     latent_dim = getattr(config, 'latent_dim', 32)
     value_head_prefix = getattr(config, 'value_head_prefix', 'score')
-    
-    print(f"Model parameters:")
-    print(f"  - num_objectives: {num_objectives}")
-    print(f"  - latent_dim: {latent_dim}")
-    print(f"  - value_head_prefix: {value_head_prefix}")
     
     # Load the reward model
     reward_model = get_causal_llm_for_sequence_regression(
@@ -39,8 +49,8 @@ def test_elbo_reward_model(model_path, question=None, answer=None):
         bf16=True,
         load_in_4bit=False,
         value_head_prefix=value_head_prefix,
-        device_map="auto",
-        packing_samples=True,
+        device_map=device_map,
+        packing_samples=packing_samples,
         num_objectives=num_objectives,
         latent_dim=latent_dim,
     )
@@ -48,6 +58,28 @@ def test_elbo_reward_model(model_path, question=None, answer=None):
     
     # Load tokenizer
     tokenizer = get_tokenizer(model_path, reward_model, "left", None, use_fast=True)
+    
+    return reward_model, tokenizer
+
+
+def test_elbo_reward_model(model_path, question=None, answer=None):
+    """Test an ELBO reward model with a QA example."""
+    
+    print(f"Loading ELBO reward model from: {model_path}")
+    
+    # Load config to get model parameters for display
+    config = AutoConfig.from_pretrained(model_path, trust_remote_code=True)
+    num_objectives = getattr(config, 'num_objectives', 4)
+    latent_dim = getattr(config, 'latent_dim', 32)
+    value_head_prefix = getattr(config, 'value_head_prefix', 'score')
+    
+    print(f"Model parameters:")
+    print(f"  - num_objectives: {num_objectives}")
+    print(f"  - latent_dim: {latent_dim}")
+    print(f"  - value_head_prefix: {value_head_prefix}")
+    
+    # Load the reward model and tokenizer using the new function
+    reward_model, tokenizer = load_elbo_reward_model(model_path)
     
     # Random QA example (or use provided)
     if question is None:
@@ -59,8 +91,8 @@ def test_elbo_reward_model(model_path, question=None, answer=None):
     test_text = f"{question} {answer}"
     test_text = tokenizer.apply_chat_template([{"role": "user", "content": question}, {"role": "assistant", "content": answer}], tokenize=False)
     print(test_text)
-    import sys
-    sys.exit()
+    # import sys
+    # sys.exit()
     print(f"\nTesting with QA pair:")
     print(f"  Question: {question}")
     print(f"  Answer: {answer}")
